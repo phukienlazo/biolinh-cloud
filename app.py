@@ -1813,7 +1813,9 @@ def update_parttime_log(log_id):
             if len(check_in) == 5: check_in += ":00"
             if len(check_out) == 5: check_out += ":00"
 
-        if action == 'confirm':
+        if action == 'confirm' and not check_out:
+            flash('Chưa thể xác nhận công khi chưa có giờ ra ca!', 'warning')
+        elif action == 'confirm':
             cur.execute("""
                 UPDATE cham_cong_part_time 
                 SET check_in=?, check_out=?, so_phut=?, trang_thai='da_duyet' 
@@ -3439,12 +3441,14 @@ def api_unconfirmed_attendance():
     unconfirmed_list = []
 
     try:
-        # 1. Lấy danh sách công Part-time chưa duyệt (trang_thai = 'cho_duyet')
+        # Lấy danh sách công Part-time chưa duyệt VÀ đã có giờ ra (check_out)
         cur.execute("""
             SELECT c.id AS log_id, c.employee_id, c.date, c.ca, n.hovaten, n.chucdanh
             FROM cham_cong_part_time c
             JOIN nv n ON c.employee_id = n.id
-            WHERE c.trang_thai = 'cho_duyet' OR c.trang_thai IS NULL
+            WHERE (c.trang_thai = 'cho_duyet' OR c.trang_thai IS NULL)
+              AND c.check_out IS NOT NULL 
+              AND TRIM(c.check_out) != ''
             ORDER BY c.date DESC, c.id DESC
         """)
         pt_rows = cur.fetchall()

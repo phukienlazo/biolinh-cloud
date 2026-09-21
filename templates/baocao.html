@@ -286,14 +286,15 @@
         <div class="text-[11px] text-slate-400 mt-1" id="khoTongSPKhoSub">Từ bảng chitietdon • Đang Dồn</div>
       </div>
 
-      <!-- Thẻ 3: Tổng giá trị hàng hóa (Mới bổ sung) -->
+      <!-- Thẻ 3: Tổng giá trị hàng hóa (Đã cập nhật hiển thị tiền cọc & còn lại) -->
       <div class="bg-white rounded-2xl border border-slate-200 p-5 text-center shadow-sm">
         <div class="text-3xl">💰</div>
         <div class="text-2xl font-bold mt-2 text-emerald-600" id="khoTongGiaTriKho">0₫</div>
-        <div class="text-[11px] tracking-widest text-slate-500 font-semibold mt-1">TỔNG GIÁ TRỊ HÀNG HÓA</div>
-        <div class="text-[11px] text-slate-400 mt-1" id="khoTongGiaTriKhoSub">Tổng giá price các đơn Đang Dồn</div>
+        <!--<div class="text-[11px] tracking-widest text-slate-500 font-semibold mt-1">TỔNG GIÁ TRỊ HÀNG HÓA</div>-->
+        <div class="text-[11px] text-slate-500 mt-1" id="khoTongGiaTriKhoSub">
+          khách hàng đã cọc: <b id="khoTongDepositSub" class="text-emerald-600">0₫</b> • còn lại <b id="khoTongConLaiSub" class="text-red-600">0₫</b>
+        </div>
       </div>
-    </div>
   </div>
     <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
       <div class="p-4 border-b space-y-3">
@@ -565,6 +566,7 @@ function renderKhoTable(){
 
 document.getElementById('khoStatsLabel').innerHTML='Hiển thị: <b>'+filtered.length+'</b> khách / Tổng: <b>'+khoRawData.length+'</b> khách • Tổng số lượng: <b>'+fmtNum(t_items)+'</b> sản phẩm • Tổng tiền: <b>'+fmt(t_money)+'</b> • Cọc: <b>'+fmt(t_deposit)+'</b>';
 }
+
 async function fetchTongHopDon() {
   const tbody = document.getElementById('khoBody');
   if (tbody) {
@@ -586,25 +588,39 @@ async function fetchTongHopDon() {
     if (khoRawData.length > 0) {
       const totalOrders = khoRawData.reduce((s, x) => s + (x.order_count || 0), 0);
       const totalMoney = khoRawData.reduce((s, x) => s + (x.total_price || 0), 0);
+      
+      // Tính tổng số tiền đã cọc từ cột deposit của bảng tonghopdon
+      const totalDeposit = khoRawData.reduce((s, x) => s + (x.deposit || 0), 0);
+      // Số tiền còn lại = Tổng giá trị - Tổng cọc
+      const totalRemaining = chiTietData.total_value - totalDeposit;
+      const totalItemsFormatted = typeof fmtNum === 'function' ? fmtNum(chiTietData.total_items) : chiTietData.total_items;
 
       // 1. Thống kê tổng số đơn
       setText('khoTongDonKho', totalOrders);
       setText('khoTongDonKhoSub', khoRawData.length + ' khách • ' + fmt(totalMoney) + ' tổng');
 
       // 2. Thống kê tổng số lượng sản phẩm
-      setText('khoTongSPKho', typeof fmtNum === 'function' ? fmtNum(chiTietData.total_items) : chiTietData.total_items);
+      setText('khoTongSPKho', totalItemsFormatted);
       setText('khoTongSPKhoSub', 'Từ ' + totalOrders + ' đơn Đang Dồn');
 
-      // 3. Thống kê tổng giá trị sản phẩm
+      // 3. Thống kê tổng giá trị hàng hóa + Cọc + Còn lại
       setText('khoTongGiaTriKho', fmt(chiTietData.total_value));
-      setText('khoTongGiaTriKhoSub', 'Giá trị ' + (typeof fmtNum === 'function' ? fmtNum(chiTietData.total_items) : chiTietData.total_items) + ' sản phẩm');
+      
+      const khoSubEl = document.getElementById('khoTongGiaTriKhoSub');
+      if (khoSubEl) {
+        khoSubEl.innerHTML = `Giá trị ${totalItemsFormatted} sản phẩm <br> (khách hàng đã cọc: <b class="text-emerald-600">${fmt(totalDeposit)}</b>, còn lại <b class="text-red-600">${fmt(totalRemaining)}</b>)`;
+      }
     } else {
       setText('khoTongDonKho', 0);
       setText('khoTongDonKhoSub', '0 khách • 0₫ tổng');
       setText('khoTongSPKho', 0);
       setText('khoTongSPKhoSub', '0 sản phẩm • Đang Dồn');
       setText('khoTongGiaTriKho', '0₫');
-      setText('khoTongGiaTriKhoSub', 'Giá trị 0 sản phẩm');
+      
+      const khoSubEl = document.getElementById('khoTongGiaTriKhoSub');
+      if (khoSubEl) {
+        khoSubEl.innerHTML = 'khách hàng đã cọc: <b class="text-emerald-600">0₫</b> • còn lại <b class="text-red-600">0₫</b>';
+      }
     }
 
     renderKhoTable();
