@@ -190,8 +190,9 @@
       <h1 class="md:hidden font-semibold text-slate-900 text-[15px]">{% block mobile_title %}Dashboard{% endblock %}</h1>
     </div>
     <div class="flex items-center gap-3">
-  <div class="hidden md:flex items-center gap-2 px-3 py-1.5 bg-emerald-50 border border-emerald-200 rounded-full text-[11.5px] text-emerald-700 font-medium">
-    <span class="w-2 h-2 bg-emerald-500 rounded-full animate-pulse"></span> Cloud: Đã đồng bộ
+  <div id="backupMailPill" title="Chưa có log backup mail" class="hidden md:flex items-center gap-2 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-full text-[11.5px] text-slate-600 font-medium max-w-[300px]">
+    <span id="backupMailDot" class="w-2 h-2 bg-slate-400 rounded-full shrink-0"></span>
+    <span id="backupMailText" class="truncate">Backup mail: Chưa có</span>
   </div>
 
     <!-- Nút Chuông Thông Báo -->
@@ -290,10 +291,47 @@ setInterval(updateClock,1000);updateClock();
 
 document.addEventListener("DOMContentLoaded", function () {
     fetchUnconfirmedAttendance();
+    fetchLatestBackupMailLog();
     
     // Tự động kiểm tra thông báo mới mỗi 30 giây (tùy chọn)
     setInterval(fetchUnconfirmedAttendance, 30000);
+    setInterval(fetchLatestBackupMailLog, 30000);
 });
+
+function fetchLatestBackupMailLog() {
+    fetch('/api/admin/backup-mail-logs')
+        .then(r => r.ok ? r.json() : null)
+        .then(data => {
+            const pill = document.getElementById('backupMailPill');
+            const dot = document.getElementById('backupMailDot');
+            const text = document.getElementById('backupMailText');
+            if (!pill || !dot || !text || !data) return;
+
+            const latest = data.latest;
+            if (!latest) {
+                pill.className = 'hidden md:flex items-center gap-2 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-full text-[11.5px] text-slate-600 font-medium max-w-[300px]';
+                dot.className = 'w-2 h-2 bg-slate-400 rounded-full shrink-0';
+                text.textContent = 'Backup mail: Chưa có';
+                pill.title = 'Chưa có log gửi mail backup';
+                return;
+            }
+
+            const ok = latest.status === 'sent';
+            pill.className = ok
+                ? 'hidden md:flex items-center gap-2 px-3 py-1.5 bg-emerald-50 border border-emerald-200 rounded-full text-[11.5px] text-emerald-700 font-medium max-w-[300px]'
+                : 'hidden md:flex items-center gap-2 px-3 py-1.5 bg-red-50 border border-red-200 rounded-full text-[11.5px] text-red-700 font-medium max-w-[300px]';
+            dot.className = ok
+                ? 'w-2 h-2 bg-emerald-500 rounded-full animate-pulse shrink-0'
+                : 'w-2 h-2 bg-red-500 rounded-full shrink-0';
+
+            const shortTime = (latest.time || '').slice(0, 16);
+            text.textContent = ok
+                ? `Mail mới nhất: ${shortTime}`
+                : `Mail lỗi: ${shortTime}`;
+            pill.title = `File: ${latest.file || '-'} | Lý do: ${latest.reason || '-'} | Cooldown: ${data.cooldown_remaining_sec || 0}s${latest.error ? ' | Lỗi: ' + latest.error : ''}`;
+        })
+        .catch(() => {});
+}
 
 function fetchUnconfirmedAttendance() {
     fetch('/api/admin/unconfirmed-attendance')

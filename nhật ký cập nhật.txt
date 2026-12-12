@@ -20,3 +20,6 @@ thêm chỉ số tổng cọc trong báo cáo kho để biết tổng giá trị
 
 22/09/2026:
 nếu chỉ chấm công giờ vào mà chưa có giờ ra thì không xác nhận công được
+
+12/12/2026:
+thêm backup "nv.db" mỗi tối gửi vào gmail chống việc onrender reset
