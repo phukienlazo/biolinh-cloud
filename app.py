@@ -26,6 +26,159 @@ print(f">>> Đang chạy ở chế độ: {ENV}")
 DONHANG_DB = 'khachhang.db'
 DATABASE = 'nv.db'
 
+#######------ thêm gửi mail backup mỗi ngày ------------------
+
+import base64
+import threading
+import time
+
+BACKUP_MAIL_LOG_FILE = "backup_mail_log.json"
+CHECKIN_DEBOUNCE_SEC = 180     # Gom các ca bấm sát nhau trong 3 phút thành 1 lần gửi
+CHECKIN_COOLDOWN_SEC = 900    # Sau khi gửi xong, chặn mail tự động thêm 15 phút
+
+_mail_lock = threading.Lock()
+_debounce_timer = None
+_pending_reasons = []
+_last_sent_monotonic = 0.0
+_last_sent_iso = None
+
+
+def _load_backup_logs():
+    if not os.path.exists(BACKUP_MAIL_LOG_FILE):
+        return []
+    try:
+        with open(BACKUP_MAIL_LOG_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _append_backup_log(entry):
+    logs = _load_backup_logs()
+    logs.insert(0, entry)
+    logs = logs[:50]
+    try:
+        with open(BACKUP_MAIL_LOG_FILE, "w", encoding="utf-8") as f:
+            json.dump(logs, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"[BACKUP LOG WRITE ERR] {e}")
+
+
+def send_nv_backup_mail(reason="scheduled"):
+    global _last_sent_monotonic, _last_sent_iso
+
+    now = datetime.now(VN_TZ)
+    now_str = now.strftime("%d/%m/%Y %H:%M:%S")
+
+    if not os.path.exists(DATABASE):
+        err = "Không tìm thấy nv.db"
+        _append_backup_log({"time": now_str, "reason": reason, "file": "", "status": "failed", "error": err})
+        return False, err
+
+    api_key = os.environ.get("BREVO_API_KEY", "").strip()
+    mail_to = os.environ.get("BACKUP_EMAIL_TO", "").strip()
+    if not api_key or not mail_to:
+        err = "Thiếu BREVO_API_KEY hoặc BACKUP_EMAIL_TO"
+        _append_backup_log({"time": now_str, "reason": reason, "file": "", "status": "failed", "error": err})
+        return False, err
+
+    with _mail_lock:
+        try:
+            conn = sqlite3.connect(DATABASE, timeout=30)
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            conn.close()
+
+            with open(DATABASE, "rb") as f:
+                b64_data = base64.b64encode(f.read()).decode("utf-8")
+
+            filename_str = f"nv_{now.strftime('%Y%m%d_%H%M%S')}.db"
+            payload = {
+                "sender": {"name": "Biolinh Backup", "email": mail_to},
+                "to": [{"email": mail_to}],
+                "subject": f"[Backup Chấm Công] {filename_str} ({reason})",
+                "textContent": f"Bản sao lưu nv.db mới nhất lúc {now_str}. Lý do: {reason}",
+                "attachment": [{"content": b64_data, "name": filename_str}],
+            }
+
+            resp = requests.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={"api-key": api_key, "Content-Type": "application/json"},
+                json=payload,
+                timeout=20,
+            )
+            if resp.status_code in (200, 201, 202):
+                _last_sent_monotonic = time.monotonic()
+                _last_sent_iso = now_str
+                _append_backup_log({"time": now_str, "reason": reason, "file": filename_str, "status": "sent", "error": ""})
+                return True, filename_str
+
+            err = resp.text[:300]
+            _append_backup_log({"time": now_str, "reason": reason, "file": filename_str, "status": "failed", "error": err})
+            return False, err
+        except Exception as e:
+            err = str(e)
+            _append_backup_log({"time": now_str, "reason": reason, "file": "", "status": "failed", "error": err})
+            return False, err
+
+
+def _flush_debounced_backup():
+    global _debounce_timer, _pending_reasons
+    with _mail_lock:
+        reasons = _pending_reasons[:]
+        _pending_reasons = []
+        _debounce_timer = None
+
+    reason_summary = ",".join(dict.fromkeys(reasons))[:80] or "checkin"
+    ok, info = send_nv_backup_mail(reason=f"checkin:{reason_summary}")
+    if not ok:
+        print(f"[BACKUP MAIL ERR] {info}")
+
+
+def trigger_checkin_backup_mail_async(reason="checkin"):
+    global _debounce_timer, _pending_reasons
+
+    # Đang trong thời gian chặn spam sau lần gửi gần nhất thì bỏ qua
+    if _last_sent_monotonic and (time.monotonic() - _last_sent_monotonic < CHECKIN_COOLDOWN_SEC):
+        return
+
+    with _mail_lock:
+        _pending_reasons.append(reason)
+        if _debounce_timer is not None:
+            return  # Đã có timer đang gom các ca bấm sát nhau
+        _debounce_timer = threading.Timer(CHECKIN_DEBOUNCE_SEC, _flush_debounced_backup)
+        _debounce_timer.daemon = True
+        _debounce_timer.start()
+
+
+@app.route("/api/backup-mail", methods=["GET", "POST"])
+def api_backup_mail():
+    req_token = request.args.get("token") or request.headers.get("X-TOKEN")
+    if req_token != TOKEN:
+        return jsonify({"error": "Sai token"}), 403
+
+    ok, info = send_nv_backup_mail(reason="20h_schedule")
+    if ok:
+        return jsonify({"status": "sent", "file": info})
+    return jsonify({"error": info}), 500
+
+
+@app.route("/api/admin/backup-mail-logs", methods=["GET"])
+def api_backup_mail_logs():
+    if session.get("role") not in ["QTV", "Admin"]:
+        return jsonify({"error": "unauthorized"}), 403
+    logs = _load_backup_logs()
+    remaining_cd = 0
+    if _last_sent_monotonic:
+        remaining_cd = max(0, int(CHECKIN_COOLDOWN_SEC - (time.monotonic() - _last_sent_monotonic)))
+    return jsonify({
+        "latest": logs[0] if logs else None,
+        "cooldown_remaining_sec": remaining_cd,
+        "logs": logs[:20],
+    })
+
+
+###---------------------------------
 
 
 def get_donhang_db():
@@ -3494,159 +3647,6 @@ def format_date_filter(value):
     return value
 #-----------------------------------------------------------------
 
-#######------ thêm gửi mail backup mỗi ngày ------------------
-
-import base64
-import threading
-import time
-
-BACKUP_MAIL_LOG_FILE = "backup_mail_log.json"
-CHECKIN_DEBOUNCE_SEC = 180     # Gom các ca bấm sát nhau trong 3 phút thành 1 lần gửi
-CHECKIN_COOLDOWN_SEC = 900    # Sau khi gửi xong, chặn mail tự động thêm 15 phút
-
-_mail_lock = threading.Lock()
-_debounce_timer = None
-_pending_reasons = []
-_last_sent_monotonic = 0.0
-_last_sent_iso = None
-
-
-def _load_backup_logs():
-    if not os.path.exists(BACKUP_MAIL_LOG_FILE):
-        return []
-    try:
-        with open(BACKUP_MAIL_LOG_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, list) else []
-    except Exception:
-        return []
-
-
-def _append_backup_log(entry):
-    logs = _load_backup_logs()
-    logs.insert(0, entry)
-    logs = logs[:50]
-    try:
-        with open(BACKUP_MAIL_LOG_FILE, "w", encoding="utf-8") as f:
-            json.dump(logs, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"[BACKUP LOG WRITE ERR] {e}")
-
-
-def send_nv_backup_mail(reason="scheduled"):
-    global _last_sent_monotonic, _last_sent_iso
-
-    now = datetime.now(VN_TZ)
-    now_str = now.strftime("%d/%m/%Y %H:%M:%S")
-
-    if not os.path.exists(DATABASE):
-        err = "Không tìm thấy nv.db"
-        _append_backup_log({"time": now_str, "reason": reason, "file": "", "status": "failed", "error": err})
-        return False, err
-
-    api_key = os.environ.get("BREVO_API_KEY", "").strip()
-    mail_to = os.environ.get("BACKUP_EMAIL_TO", "").strip()
-    if not api_key or not mail_to:
-        err = "Thiếu BREVO_API_KEY hoặc BACKUP_EMAIL_TO"
-        _append_backup_log({"time": now_str, "reason": reason, "file": "", "status": "failed", "error": err})
-        return False, err
-
-    with _mail_lock:
-        try:
-            conn = sqlite3.connect(DATABASE, timeout=30)
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-            conn.close()
-
-            with open(DATABASE, "rb") as f:
-                b64_data = base64.b64encode(f.read()).decode("utf-8")
-
-            filename_str = f"nv_{now.strftime('%Y%m%d_%H%M%S')}.db"
-            payload = {
-                "sender": {"name": "Biolinh Backup", "email": mail_to},
-                "to": [{"email": mail_to}],
-                "subject": f"[Backup Chấm Công] {filename_str} ({reason})",
-                "textContent": f"Bản sao lưu nv.db mới nhất lúc {now_str}. Lý do: {reason}",
-                "attachment": [{"content": b64_data, "name": filename_str}],
-            }
-
-            resp = requests.post(
-                "https://api.brevo.com/v3/smtp/email",
-                headers={"api-key": api_key, "Content-Type": "application/json"},
-                json=payload,
-                timeout=20,
-            )
-            if resp.status_code in (200, 201, 202):
-                _last_sent_monotonic = time.monotonic()
-                _last_sent_iso = now_str
-                _append_backup_log({"time": now_str, "reason": reason, "file": filename_str, "status": "sent", "error": ""})
-                return True, filename_str
-
-            err = resp.text[:300]
-            _append_backup_log({"time": now_str, "reason": reason, "file": filename_str, "status": "failed", "error": err})
-            return False, err
-        except Exception as e:
-            err = str(e)
-            _append_backup_log({"time": now_str, "reason": reason, "file": "", "status": "failed", "error": err})
-            return False, err
-
-
-def _flush_debounced_backup():
-    global _debounce_timer, _pending_reasons
-    with _mail_lock:
-        reasons = _pending_reasons[:]
-        _pending_reasons = []
-        _debounce_timer = None
-
-    reason_summary = ",".join(dict.fromkeys(reasons))[:80] or "checkin"
-    ok, info = send_nv_backup_mail(reason=f"checkin:{reason_summary}")
-    if not ok:
-        print(f"[BACKUP MAIL ERR] {info}")
-
-
-def trigger_checkin_backup_mail_async(reason="checkin"):
-    global _debounce_timer, _pending_reasons
-
-    # Đang trong thời gian chặn spam sau lần gửi gần nhất thì bỏ qua
-    if _last_sent_monotonic and (time.monotonic() - _last_sent_monotonic < CHECKIN_COOLDOWN_SEC):
-        return
-
-    with _mail_lock:
-        _pending_reasons.append(reason)
-        if _debounce_timer is not None:
-            return  # Đã có timer đang gom các ca bấm sát nhau
-        _debounce_timer = threading.Timer(CHECKIN_DEBOUNCE_SEC, _flush_debounced_backup)
-        _debounce_timer.daemon = True
-        _debounce_timer.start()
-
-
-@app.route("/api/backup-mail", methods=["GET", "POST"])
-def api_backup_mail():
-    req_token = request.args.get("token") or request.headers.get("X-TOKEN")
-    if req_token != TOKEN:
-        return jsonify({"error": "Sai token"}), 403
-
-    ok, info = send_nv_backup_mail(reason="20h_schedule")
-    if ok:
-        return jsonify({"status": "sent", "file": info})
-    return jsonify({"error": info}), 500
-
-
-@app.route("/api/admin/backup-mail-logs", methods=["GET"])
-def api_backup_mail_logs():
-    if session.get("role") not in ["QTV", "Admin"]:
-        return jsonify({"error": "unauthorized"}), 403
-    logs = _load_backup_logs()
-    remaining_cd = 0
-    if _last_sent_monotonic:
-        remaining_cd = max(0, int(CHECKIN_COOLDOWN_SEC - (time.monotonic() - _last_sent_monotonic)))
-    return jsonify({
-        "latest": logs[0] if logs else None,
-        "cooldown_remaining_sec": remaining_cd,
-        "logs": logs[:20],
-    })
-
-
-###---------------------------------
 
 
 if __name__ == '__main__':
