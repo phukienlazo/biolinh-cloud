@@ -76,10 +76,10 @@ def send_nv_backup_mail(reason="scheduled"):
         _append_backup_log({"time": now_str, "reason": reason, "file": "", "status": "failed", "error": err})
         return False, err
 
-    api_key = os.environ.get("BREVO_API_KEY", "").strip()
+    gas_url = os.environ.get("GAS_BACKUP_URL", "").strip()
     mail_to = os.environ.get("BACKUP_EMAIL_TO", "").strip()
-    if not api_key or not mail_to:
-        err = "Thiếu BREVO_API_KEY hoặc BACKUP_EMAIL_TO"
+    if not gas_url or not mail_to:
+        err = "Thiếu GAS_BACKUP_URL hoặc BACKUP_EMAIL_TO"
         _append_backup_log({"time": now_str, "reason": reason, "file": "", "status": "failed", "error": err})
         return False, err
 
@@ -94,26 +94,33 @@ def send_nv_backup_mail(reason="scheduled"):
 
             filename_str = f"nv_{now.strftime('%Y%m%d_%H%M%S')}.db"
             payload = {
-                "sender": {"name": "Biolinh Backup", "email": mail_to},
-                "to": [{"email": mail_to}],
+                "token": TOKEN,
+                "mail_to": mail_to,
                 "subject": f"[Backup Chấm Công] {filename_str} ({reason})",
-                "textContent": f"Bản sao lưu nv.db mới nhất lúc {now_str}. Lý do: {reason}",
-                "attachment": [{"content": b64_data, "name": filename_str}],
+                "text_content": f"Bản sao lưu nv.db mới nhất lúc {now_str}. Lý do: {reason}",
+                "filename": filename_str,
+                "b64_data": b64_data,
             }
 
             resp = requests.post(
-                "https://api.brevo.com/v3/smtp/email",
-                headers={"api-key": api_key, "Content-Type": "application/json"},
+                gas_url,
                 json=payload,
-                timeout=20,
+                timeout=30,
+                allow_redirects=True,
             )
-            if resp.status_code in (200, 201, 202):
+            res_json = {}
+            try:
+                res_json = resp.json()
+            except Exception:
+                pass
+
+            if resp.status_code == 200 and res_json.get("status") == "sent":
                 _last_sent_monotonic = time.monotonic()
                 _last_sent_iso = now_str
                 _append_backup_log({"time": now_str, "reason": reason, "file": filename_str, "status": "sent", "error": ""})
                 return True, filename_str
 
-            err = resp.text[:300]
+            err = res_json.get("error") or resp.text[:300]
             _append_backup_log({"time": now_str, "reason": reason, "file": filename_str, "status": "failed", "error": err})
             return False, err
         except Exception as e:
