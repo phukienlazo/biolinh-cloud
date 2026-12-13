@@ -31,6 +31,7 @@ DATABASE = 'nv.db'
 import base64
 import threading
 import time
+import time as _py_time
 
 BACKUP_MAIL_LOG_FILE = "backup_mail_log.json"
 CHECKIN_DEBOUNCE_SEC = 180     # Gom các ca bấm sát nhau trong 3 phút thành 1 lần gửi
@@ -115,7 +116,7 @@ def send_nv_backup_mail(reason="scheduled"):
                 pass
 
             if resp.status_code == 200 and res_json.get("status") == "sent":
-                _last_sent_monotonic = time.monotonic()
+                _last_sent_monotonic = _py_time.monotonic()
                 _last_sent_iso = now_str
                 _append_backup_log({"time": now_str, "reason": reason, "file": filename_str, "status": "sent", "error": ""})
                 return True, filename_str
@@ -146,7 +147,7 @@ def trigger_checkin_backup_mail_async(reason="checkin"):
     global _debounce_timer, _pending_reasons
 
     # Đang trong thời gian chặn spam sau lần gửi gần nhất thì bỏ qua
-    if _last_sent_monotonic and (time.monotonic() - _last_sent_monotonic < CHECKIN_COOLDOWN_SEC):
+    if _last_sent_monotonic and (_py_time.monotonic() - _last_sent_monotonic < CHECKIN_COOLDOWN_SEC):
         return
 
     with _mail_lock:
@@ -177,7 +178,7 @@ def api_backup_mail_logs():
     logs = _load_backup_logs()
     remaining_cd = 0
     if _last_sent_monotonic:
-        remaining_cd = max(0, int(CHECKIN_COOLDOWN_SEC - (time.monotonic() - _last_sent_monotonic)))
+        remaining_cd = max(0, int(CHECKIN_COOLDOWN_SEC - (_py_time.monotonic() - _last_sent_monotonic)))
     return jsonify({
         "latest": logs[0] if logs else None,
         "cooldown_remaining_sec": remaining_cd,
@@ -221,7 +222,7 @@ def db_execute_with_retry(cur, sql, params=(), retries=5):
             return True
         except sqlite3.OperationalError as e:
             if "locked" in str(e).lower() and i < retries-1:
-                time.sleep(0.2 * (i+1))
+                _py_time.sleep(0.2 * (i+1))
                 continue
             raise
 
